@@ -21,7 +21,7 @@ servers. Extracted from [Graphos](https://github.com/jeremiepas/Graphos).
 | `Graphos.LSP.Protocol` | LSP message types |
 | `Graphos.LSP.CapabilityParse / Capabilities` | server capability parsing and probing |
 | `Graphos.LSP.Extraction` | symbols, references and calls to nodes and edges |
-| `Graphos.LSP.ServerMap` | extension to language id / server command |
+| `Graphos.LSP.ServerMap` | extension to language id / server command, `normaliseCobolExtension` |
 | `Graphos.LSP.Settings` | `CallHierarchyMode` and session defaults |
 
 ## Example

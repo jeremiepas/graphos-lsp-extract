@@ -4,8 +4,10 @@ module Graphos.LSP.ServerMap
   , findLSPServer
   , languageIdFromExt
   , takeExtension
+  , normaliseCobolExtension
   ) where
 
+import Data.Char (toLower)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -106,3 +108,12 @@ takeExtension path =
   let reversed = reverse path
       ext = takeWhile (/= '.') reversed
   in if null ext then "" else '.' : reverse ext
+
+-- | COBOL extension in lower case (@.CBL@ is @.cbl@: mainframe sources are
+-- often upper case), any other unchanged, so upper-case COBOL files map to
+-- the @cobol@ language id.
+normaliseCobolExtension :: String -> String
+normaliseCobolExtension ext
+  | lower `elem` [".cob", ".cbl", ".cpy"] = lower
+  | otherwise = ext
+  where lower = map toLower ext

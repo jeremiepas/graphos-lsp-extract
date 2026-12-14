@@ -31,7 +31,6 @@ import qualified Data.Vector as V
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (mapMaybe)
-import Data.Char (toLower)
 import Data.List (sortOn, stripPrefix, isSuffixOf)
 import Data.IORef (readIORef, writeIORef)
 import System.Directory (canonicalizePath, makeAbsolute)
@@ -52,7 +51,7 @@ import Graphos.LSP.Transport
   , drainNotifications
   , readLSPResponseForId
   )
-import Graphos.LSP.ServerMap (languageIdFromExt, takeExtension)
+import Graphos.LSP.ServerMap (languageIdFromExt, normaliseCobolExtension, takeExtension)
 
 -- ───────────────────────────────────────────────
 -- Extraction via LSP
@@ -760,11 +759,3 @@ workspaceSymbolsToDocumentSymbols syms =
   , not (T.null (locUri (siLocation sym)))
   ]
 
--- | COBOL extension in lower case (@.CBL@ is @.cbl@: mainframe sources are
--- often upper case), any other unchanged, so upper-case COBOL files map to
--- the @cobol@ language id.
-normaliseCobolExtension :: String -> String
-normaliseCobolExtension ext
-  | lower `elem` [".cob", ".cbl", ".cpy"] = lower
-  | otherwise = ext
-  where lower = map toLower ext
