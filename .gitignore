@@ -1,0 +1,14 @@
+dist/
+dist-newstyle/
+.devenv/
+.devenv.flake.nix
+.direnv/
+.pre-commit-config.yaml
+cabal.project.local
+cabal.project.local~
+.ghc.environment.*
+*.hi
+*.o
+*.hie
+*.dyn_o
+*.dyn_hi

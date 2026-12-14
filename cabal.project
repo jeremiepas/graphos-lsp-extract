@@ -1,0 +1,9 @@
+-- graphos-lsp-extract depends on graphos-types, which is not on Hackage yet: fetch it
+-- from GitHub, pinned to a commit. Drop the stanza once it is published.
+packages: .
+tests: True
+
+source-repository-package
+  type: git
+  location: https://github.com/jeremiepas/graphos-types.git
+  tag: 7d76c25db8a16160c5e3c7abc2b11b0d3dee4c2c
