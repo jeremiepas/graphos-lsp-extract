@@ -30,6 +30,9 @@ module Graphos.LSP.Client
   , extractReferences
   , extractWorkspaceSymbols
   , parseServerCapabilities
+  , parseServerInfo
+  , ServerInfo(..)
+  , serverInfoText
   , workspaceSymbolsToDocumentSymbols
   , symbolToNodes
   , symbolTreeToEdges
@@ -56,6 +59,7 @@ import Graphos.LSP.Transport
   , isServerConnected
   , serverExitStatus
   , callHierarchyCoverage
+  , serverInfoText
   )
 import Graphos.LSP.Coverage
   ( CoverageCounts(..)
@@ -66,6 +70,8 @@ import Graphos.LSP.Coverage
   )
 import Graphos.LSP.CapabilityParse
   ( parseServerCapabilities
+  , parseServerInfo
+  , ServerInfo(..)
   )
 import Graphos.LSP.Extraction
   ( extractViaLSP

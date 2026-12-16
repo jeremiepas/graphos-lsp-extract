@@ -9,6 +9,7 @@ module Graphos.LSP.Protocol
   , InitializeParams(..)
   , InitializeResult(..)
   , ServerCapabilities(..)
+  , ServerInfo(..)
   , TextDocumentIdentifier(..)
   , Position(..)
   , Range(..)
@@ -112,6 +113,13 @@ data ServerCapabilities = ServerCapabilities
   , scpCallHierarchyProvider     :: Bool
   , scpDefinitionProvider        :: Bool
   , scpWorkspaceSymbolProvider   :: Bool
+  } deriving (Eq, Show)
+
+-- | The @serverInfo@ of an @initialize@ result: the server's name and,
+-- when it sent one, its version. Optional in the LSP specification.
+data ServerInfo = ServerInfo
+  { serverInfoName    :: Text
+  , serverInfoVersion :: Maybe Text
   } deriving (Eq, Show)
 
 data TextDocumentIdentifier = TextDocumentIdentifier

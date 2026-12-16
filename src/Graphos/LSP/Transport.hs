@@ -23,6 +23,7 @@ module Graphos.LSP.Transport
   , markDisconnected
   , serverExitStatus
   , capabilityLogLine
+  , serverInfoText
 
     -- * Call hierarchy coverage
   , callHierarchyCoverage
@@ -57,7 +58,7 @@ import Graphos.LSP.Settings
 
 import Graphos.LSP.Coverage (CoverageCounts, emptyCoverageCounts)
 import Graphos.LSP.Protocol
-import Graphos.LSP.CapabilityParse (parseServerCapabilities)
+import Graphos.LSP.CapabilityParse (parseServerCapabilities, parseServerInfo)
 
 -- ───────────────────────────────────────────────
 -- LSP Client types
@@ -94,6 +95,8 @@ data LSPClient = LSPClient
   , lspConfig     :: LSPClientConfig
   , lspMessageId  :: MVar Int
   , lspServerCaps :: ServerCapabilities
+  , lspServerInfo :: Maybe ServerInfo
+    -- ^ the @serverInfo@ of the initialize result, when the server sent one
   , lspConnected  :: IORef Bool  -- ^ True while the server process is alive and pipes are open
   , lspCallHierarchyDisabled :: IORef Bool
     -- ^ set by the first MethodNotFound answer to a call hierarchy request
@@ -162,6 +165,12 @@ capabilityLogLine caps =
     ++ " references=" ++ show (scpReferencesProvider caps)
     ++ " callHierarchy=" ++ show (scpCallHierarchyProvider caps)
     ++ " workspaceSymbol=" ++ show (scpWorkspaceSymbolProvider caps)
+
+-- | A server's @serverInfo@ as @name version@ (or @name@ alone), for log
+-- lines; 'Nothing' when the server sent none.
+serverInfoText :: Maybe ServerInfo -> Maybe String
+serverInfoText = fmap $ \si ->
+  T.unpack (serverInfoName si) ++ maybe "" (\v -> " " ++ T.unpack v) (serverInfoVersion si)
 
 -- | The call hierarchy coverage counted so far in this session.
 callHierarchyCoverage :: LSPClient -> IO CoverageCounts
@@ -336,6 +345,8 @@ connectToLSP config = catch (do
             putStrLn $ "[lsp] Exit code: " ++ show mec
 
           let caps = parseServerCapabilities respVal
+              info = parseServerInfo respVal
+          mapM_ (\i -> putStrLn ("[lsp] Server: " ++ i)) (serverInfoText info)
           putStrLn (capabilityLogLine caps)
 
           putStrLn $ "[lsp] Connected to " ++ lspCommand config
@@ -347,6 +358,7 @@ connectToLSP config = catch (do
             , lspConfig     = config
             , lspMessageId  = idVar
             , lspServerCaps = caps
+            , lspServerInfo = info
             , lspConnected  = connectedRef
             , lspCallHierarchyDisabled = chDisabledRef
             , lspCoverage   = coverageRef
