@@ -30,6 +30,10 @@ callHierarchyModeFromText t = case t of
 defaultLSPTimeoutSeconds :: Int
 defaultLSPTimeoutSeconds = 300
 
--- | Default number of symbols per file asked for incoming calls (0 = all).
+-- | Default number of symbols per file asked for incoming calls: 0, every
+-- symbol. A cap leaves the incoming calls of the other symbols out of the
+-- graph (each file is cut after its first symbols in kind-priority order);
+-- the session's coverage line reports it. Each asked symbol costs two
+-- requests, each bounded by a 5 s timeout. Up to 0.2.0.0 the default was 5.
 defaultCallHierarchyMaxSymbols :: Int
-defaultCallHierarchyMaxSymbols = 5
+defaultCallHierarchyMaxSymbols = 0

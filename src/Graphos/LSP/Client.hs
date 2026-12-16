@@ -13,6 +13,14 @@ module Graphos.LSP.Client
   , isServerConnected
   , serverExitStatus
 
+    -- * Call hierarchy coverage
+  , callHierarchyCoverage
+  , CoverageCounts(..)
+  , CoverageSeverity(..)
+  , emptyCoverageCounts
+  , addCoverageCounts
+  , callHierarchyCoverageLine
+
     -- * Extraction via LSP
   , extractViaLSP
   , LSPExtraction(..)
@@ -47,6 +55,14 @@ import Graphos.LSP.Transport
   , disconnectLSP
   , isServerConnected
   , serverExitStatus
+  , callHierarchyCoverage
+  )
+import Graphos.LSP.Coverage
+  ( CoverageCounts(..)
+  , CoverageSeverity(..)
+  , emptyCoverageCounts
+  , addCoverageCounts
+  , callHierarchyCoverageLine
   )
 import Graphos.LSP.CapabilityParse
   ( parseServerCapabilities

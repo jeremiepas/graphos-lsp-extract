@@ -23,6 +23,10 @@ module Graphos.LSP.Transport
   , markDisconnected
   , serverExitStatus
   , capabilityLogLine
+
+    -- * Call hierarchy coverage
+  , callHierarchyCoverage
+  , recordCoverage
   ) where
 
 import Control.Concurrent.MVar (MVar, newMVar)
@@ -35,7 +39,7 @@ import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
 import qualified Data.ByteString.Char8 as B8
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef, atomicModifyIORef')
 import Data.List (isInfixOf)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -51,6 +55,7 @@ import Graphos.LSP.Settings
   , defaultCallHierarchyMaxSymbols
   )
 
+import Graphos.LSP.Coverage (CoverageCounts, emptyCoverageCounts)
 import Graphos.LSP.Protocol
 import Graphos.LSP.CapabilityParse (parseServerCapabilities)
 
@@ -93,6 +98,8 @@ data LSPClient = LSPClient
   , lspCallHierarchyDisabled :: IORef Bool
     -- ^ set by the first MethodNotFound answer to a call hierarchy request
     -- in @call_hierarchy: on@ mode; stops the requests for the session
+  , lspCoverage :: IORef CoverageCounts
+    -- ^ call hierarchy coverage of the session ('callHierarchyCoverage')
   }
 
 -- ───────────────────────────────────────────────
@@ -155,6 +162,14 @@ capabilityLogLine caps =
     ++ " references=" ++ show (scpReferencesProvider caps)
     ++ " callHierarchy=" ++ show (scpCallHierarchyProvider caps)
     ++ " workspaceSymbol=" ++ show (scpWorkspaceSymbolProvider caps)
+
+-- | The call hierarchy coverage counted so far in this session.
+callHierarchyCoverage :: LSPClient -> IO CoverageCounts
+callHierarchyCoverage = readIORef . lspCoverage
+
+-- | Update the session's coverage counters.
+recordCoverage :: LSPClient -> (CoverageCounts -> CoverageCounts) -> IO ()
+recordCoverage client f = atomicModifyIORef' (lspCoverage client) (\c -> (f c, ()))
 
 -- | Mark the LSP client as disconnected (e.g. after detecting a dead process).
 markDisconnected :: LSPClient -> IO ()
@@ -283,6 +298,7 @@ connectToLSP config = catch (do
       idVar <- newMVar 2
       connectedRef <- newIORef True
       chDisabledRef <- newIORef False
+      coverageRef <- newIORef emptyCoverageCounts
 
       -- The real pid: a server with a parent-process watchdog exits when
       -- the pid it was given is not alive (typescript-language-server: 3 s).
@@ -333,6 +349,7 @@ connectToLSP config = catch (do
             , lspServerCaps = caps
             , lspConnected  = connectedRef
             , lspCallHierarchyDisabled = chDisabledRef
+            , lspCoverage   = coverageRef
             }
     _ -> pure $ Left $ T.pack "Failed to create LSP process handles"
   ) $ \(e :: SomeException) -> pure $ Left $ T.pack $ "LSP connection error: " ++ show e

@@ -4,6 +4,28 @@ All notable changes to this package are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 package follows the [Haskell PVP](https://pvp.haskell.org/).
 
+## 0.2.1.0 — unreleased
+
+### Changed
+
+- `defaultCallHierarchyMaxSymbols` is 0 (every symbol) instead of 5. A cap of
+  5 asked incoming calls for the first five symbols of a file only, and a
+  30-method port got the callers of 5 of its methods (Graphos OpenSpec change
+  `lsp-call-hierarchy-coverage`, D1). Set the cap to 5 to keep the old cost.
+
+### Added
+
+- `Graphos.LSP.Coverage`: `CoverageCounts` (symbols asked, files cut by the
+  cap, symbols not asked, timed-out requests), `CoverageSeverity`,
+  `emptyCoverageCounts`, `addCoverageCounts` and `callHierarchyCoverageLine`,
+  the INFO or WARN line an application prints when a session ends.
+- `LSPClient` has a `lspCoverage` counter, updated by the call hierarchy
+  extraction; `callHierarchyCoverage` reads it (also re-exported from
+  `Graphos.LSP.Client` with the `Graphos.LSP.Coverage` API). Code that
+  builds an `LSPClient` record by hand must set the new field.
+- A `prepareCallHierarchy` or `callHierarchy/incomingCalls` request that
+  times out (5 s) is counted; it still gives no edge and is not retried.
+
 ## 0.2.0.0 — unreleased
 
 ### Changed (breaking)
