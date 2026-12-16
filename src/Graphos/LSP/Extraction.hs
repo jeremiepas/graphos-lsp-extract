@@ -3,6 +3,8 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 module Graphos.LSP.Extraction
   ( extractViaLSP
+  , LSPExtraction(..)
+  , PendingReference(..)
   , extractDocumentSymbols
   , extractCallHierarchy
   , extractReferences
@@ -10,6 +12,9 @@ module Graphos.LSP.Extraction
   , workspaceSymbolsToDocumentSymbols
   , symbolToNodes
   , symbolTreeToEdges
+  , symbolNestingEdges
+  , moduleNodeId
+  , moduleNode
 
     -- * Pure parts (tested)
   , callHierarchyGate
@@ -18,6 +23,8 @@ module Graphos.LSP.Extraction
   , callerNodePath
   , incomingCallToEdge
   , makeNodeId
+  , symbolParents
+  , referencesToPending
   ) where
 
 import Control.Concurrent.MVar (takeMVar, putMVar)
@@ -32,8 +39,11 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (mapMaybe)
 import Data.List (sortOn, stripPrefix, isSuffixOf)
+import Data.Ord (Down(..))
 import Data.IORef (readIORef, writeIORef)
 import System.Directory (canonicalizePath, makeAbsolute)
+import qualified System.FilePath as FP
+import Data.Char (toLower)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Graphos.Graph.DirHash (directoryHashOfFile)
@@ -57,9 +67,29 @@ import Graphos.LSP.ServerMap (languageIdFromExt, normaliseCobolExtension, takeEx
 -- Extraction via LSP
 -- ───────────────────────────────────────────────
 
+-- | A reference location the server returned for a symbol of the file being
+-- extracted. The node that holds the location is known only once the file
+-- of the location is extracted, so the caller resolves it after the whole
+-- LSP pass (lsp-extraction-edges D2).
+data PendingReference = PendingReference
+  { prFile   :: !FilePath
+    -- ^ file of the location, in the path form the extractor gives its own
+    -- nodes ('callerNodePath'), or absolute when outside the root
+  , prLine   :: !Int      -- ^ 0-based line of the location's start
+  , prChar   :: !Int      -- ^ 0-based character of the location's start
+  , prTarget :: !NodeId   -- ^ node of the asked (referenced) symbol
+  } deriving (Eq, Ord, Show)
+
+-- | What 'extractViaLSP' returns for one file: its nodes and edges, and the
+-- reference locations still to resolve.
+data LSPExtraction = LSPExtraction
+  { lxExtraction        :: !Extraction
+  , lxPendingReferences :: ![PendingReference]
+  } deriving (Eq, Show)
+
 -- | Extract entities and relationships from a file using LSP.
--- Returns empty extraction on any error (never throws).
-extractViaLSP :: LSPClient -> FilePath -> IO Extraction
+-- Returns a stub extraction on any error (never throws).
+extractViaLSP :: LSPClient -> FilePath -> IO LSPExtraction
 extractViaLSP client filePath =
   catch (do
     putStrLn $ "[lsp] Extracting: " ++ filePath
@@ -85,10 +115,10 @@ extractViaLSP client filePath =
     symbols <- extractDocumentSymbolsAt client uri filePath
     putStrLn $ "[lsp] Got " ++ show (length symbols) ++ " symbols from " ++ filePath
 
-    -- Extract reference edges (textDocument/references) for top symbols
+    -- Reference locations (textDocument/references) for top symbols
     let hasRefs = scpReferencesProvider (lspServerCaps client)
-    refEdges <- if hasRefs
-      then extractReferencesAt client uri filePath symbols
+    pending <- if hasRefs
+      then extractReferencesAt client uri callerPath filePath symbols
       else pure []
 
     -- Call hierarchy edges; the session's call_hierarchy mode decides.
@@ -98,12 +128,12 @@ extractViaLSP client filePath =
     sentClose <- sendLSPMessageSafe client closeMsg
     unless sentClose $ putStrLn "[lsp] Warning: could not send didClose (server disconnected?)"
 
-    let nodes = symbolToNodes filePath symbols
-        edges = symbolTreeToEdges filePath symbols ++ refEdges ++ callEdges
-    pure (extractionFromLists nodes edges)
+    let nodes = moduleNode filePath (length (T.lines fileContent)) : symbolToNodes filePath symbols
+        edges = symbolTreeToEdges filePath symbols ++ callEdges
+    pure (LSPExtraction (extractionFromLists nodes edges) pending)
   ) $ \(e :: SomeException) -> do
     putStrLn $ "[lsp] Warning: extraction failed for " ++ filePath ++ ": " ++ show e
-    pure (extractionFromLists [makeStubNode filePath] [])
+    pure (LSPExtraction (extractionFromLists [makeStubNode filePath] []) [])
 
 -- | Extract document symbols from a file.
 -- Catches Broken pipe and other IO errors — returns [] instead of crashing.
@@ -233,23 +263,28 @@ symbolKindPriority k = case k of
   13 -> 7   -- Variable
   _  -> 8   -- Everything else
 
--- | Extract reference edges by sending textDocument/references for top symbols.
--- Limits to 10 symbols per file (sorted by kind priority) to keep extraction fast.
-extractReferences :: LSPClient -> FilePath -> [DocumentSymbolResult] -> IO [Edge]
-extractReferences client filePath =
-  extractReferencesAt client (fileUri (lspRootUri (lspConfig client)) filePath) filePath
+-- | Reference locations of the top symbols of a file, from
+-- textDocument/references. Limits to 10 symbols per file (sorted by kind
+-- priority) to keep extraction fast.
+extractReferences :: LSPClient -> FilePath -> [DocumentSymbolResult] -> IO [PendingReference]
+extractReferences client filePath symbols = do
+  let root = lspRootUri (lspConfig client)
+  absPath <- catch (canonicalizePath filePath) $ \(_ :: SomeException) -> makeAbsolute filePath
+  extractReferencesAt client (fileUri root absPath) (callerNodePath root filePath absPath) filePath symbols
 
-extractReferencesAt :: LSPClient -> Text -> FilePath -> [DocumentSymbolResult] -> IO [Edge]
-extractReferencesAt client uri filePath symbols = catch (do
+extractReferencesAt :: LSPClient -> Text -> (FilePath -> FilePath) -> FilePath
+                    -> [DocumentSymbolResult] -> IO [PendingReference]
+extractReferencesAt client uri callerPath filePath symbols = catch (do
   let sorted = sortOn (symbolKindPriority . dsrKind) symbols
       topSymbols = take 10 sorted
-  refEdgesList <- mapM (extractRefsForSymbol client uri filePath) topSymbols
-  pure (concat refEdgesList)
+  refsList <- mapM (extractRefsForSymbol client uri callerPath filePath) topSymbols
+  pure (concat refsList)
   ) $ \(_ :: SomeException) -> pure []
 
--- | Extract references for a single symbol position
-extractRefsForSymbol :: LSPClient -> Text -> FilePath -> DocumentSymbolResult -> IO [Edge]
-extractRefsForSymbol client uri filePath sym = catch (do
+-- | Reference locations of a single symbol
+extractRefsForSymbol :: LSPClient -> Text -> (FilePath -> FilePath) -> FilePath
+                     -> DocumentSymbolResult -> IO [PendingReference]
+extractRefsForSymbol client uri callerPath filePath sym = catch (do
   nextId <- takeMVar (lspMessageId client)
   putMVar (lspMessageId client) (nextId + 1)
   let Position line char = rangeStart (dsrSelectionRange sym)
@@ -262,53 +297,33 @@ extractRefsForSymbol client uri filePath sym = catch (do
       case mResp of
         Nothing -> pure []
         Just (Left _) -> pure []
-        Just (Right val) -> pure $ parseReferencesToEdges filePath sym val
+        Just (Right val) -> pure $ referencesToPending callerPath filePath sym val
   ) $ \(_ :: SomeException) -> pure []
 
--- | Parse references response into edges
-parseReferencesToEdges :: FilePath -> DocumentSymbolResult -> Value -> [Edge]
-parseReferencesToEdges filePath sym (Object o) =
+-- | A textDocument/references response as pending references to @sym@ of
+-- @filePath@. The location of the symbol's own declaration (its selection
+-- start in its own file) and locations without a @file://@ URI give none.
+referencesToPending :: (FilePath -> FilePath) -> FilePath -> DocumentSymbolResult -> Value
+                    -> [PendingReference]
+referencesToPending callerPath filePath sym (Object o) =
   case KM.lookup "result" o of
-    Just (Array arr) -> mapMaybe (parseRefLocation filePath sym) (V.toList arr)
+    Just (Array arr) -> mapMaybe toPending (V.toList arr)
     _ -> []
-parseReferencesToEdges _ _ _ = []
-
-parseRefLocation :: FilePath -> DocumentSymbolResult -> Value -> Maybe Edge
-parseRefLocation filePath sym (Object loc) =
-  let refUri = case KM.lookup "uri" loc of
-        Just (Aeson.String u) -> T.drop 7 u
-        _ -> ""
-      refRange = case KM.lookup "range" loc of
-        Just (Object r) -> parseRangeFromFile r
-        _ -> Position 0 0
-      srcId = makeNodeId filePath (safeLabel (dsrName sym))
-      tgtId = makeNodeId (T.unpack refUri) ("ref_" <> T.pack (show (posLine refRange)))
-  in if T.null refUri
-     then Nothing
-     else Just Edge
-       { edgeId        = EdgeId (srcId <> "->ref:" <> tgtId)
-       , edgeSource    = srcId
-       , edgeTarget    = tgtId
-       , edgeRelation  = References
-        , edgeConfidence = Confidence 0.8
-        , edgeWeight    = 0.8
-        , edgeExtra       = Nothing
-        }
   where
-    parseRangeFromFile r =
-      case KM.lookup "start" r of
-        Just (Object p) ->
-          let line = case KM.lookup "line" p of
-                Just (Aeson.Number n) -> round n
-                _ -> 0
-              char = case KM.lookup "character" p of
-                Just (Aeson.Number n) -> round n
-                _ -> 0
-          in Position line char
-        _ -> Position 0 0
-
-parseRefLocation _ _ (Array _) = Nothing
-parseRefLocation _ _ _ = Nothing
+    target = makeNodeId filePath (safeLabel (dsrName sym))
+    Position declLine declChar = rangeStart (dsrSelectionRange sym)
+    toPending (Object loc) = do
+      Aeson.String u <- KM.lookup "uri" loc
+      absRef <- uriToFilePath u
+      Object r <- KM.lookup "range" loc
+      let Position line char = rangeStart (parseRangeObj r)
+          refFile = callerPath absRef
+      if refFile == filePath && line == declLine && char == declChar
+        then Nothing
+        else Just PendingReference
+          { prFile = refFile, prLine = line, prChar = char, prTarget = target }
+    toPending _ = Nothing
+referencesToPending _ _ _ _ = []
 
 -- ───────────────────────────────────────────────
 -- Call hierarchy extraction
@@ -547,60 +562,60 @@ symbolToNodes filePath symbols =
 safeLabel :: Text -> Text
 safeLabel = T.filter (\c -> c /= '\n' && c /= '\r' && c /= '"' && c /= '\'' && c /= '`')
 
--- | Build edges from the symbol tree (parent contains child).
+-- | The @contains@ edges of a file's symbols: from the file's 'Module' node
+-- ('moduleNodeId') to every symbol no other symbol of the file encloses, and
+-- from each enclosing symbol to the symbols directly nested in it.
 symbolTreeToEdges :: FilePath -> [DocumentSymbolResult] -> [Edge]
 symbolTreeToEdges filePath flatSymbols =
-  let fileEdges =
-        [ Edge
-          { edgeId        = EdgeId (T.pack (takeWhile (/= '.') $ reverse $ takeWhile (/= '/') $ reverse filePath) <> "->" <> makeNodeId filePath (safeLabel (dsrName sym)) <> ":contains")
-          , edgeSource    = T.pack (takeWhile (/= '.') $ reverse $ takeWhile (/= '/') $ reverse filePath)
-          , edgeTarget    = makeNodeId filePath (safeLabel (dsrName sym))
-          , edgeRelation  = Contains
-           , edgeConfidence = Confidence 1.0
-           , edgeWeight    = 1.0
-           , edgeExtra       = Nothing
-           }
-        | sym <- flatSymbols
-        ]
-      hierarchyEdges = buildHierarchyEdges filePath flatSymbols
-  in fileEdges ++ hierarchyEdges
+  [ containsEdge (moduleNodeId filePath) (symId sym)
+  | (Nothing, sym) <- symbolParents flatSymbols
+  ]
+  ++ symbolNestingEdges filePath flatSymbols
+  where symId sym = makeNodeId filePath (safeLabel (dsrName sym))
 
--- | Build parent→child Contains edges from the symbol hierarchy.
--- Uses sorted interval sweep: O(S log S) instead of O(S²).
--- Sort symbols by start position, then each symbol's parent is the nearest
--- preceding symbol whose range still contains it.
-buildHierarchyEdges :: FilePath -> [DocumentSymbolResult] -> [Edge]
-buildHierarchyEdges filePath symbols =
-  let sorted = sortOn (\s -> (posLine (rangeStart (dsrRange s)), posCharacter (rangeStart (dsrRange s)))) symbols
-      go _ [] = []
-      go stack (sym:rest) =
-        let startL = posLine (rangeStart (dsrRange sym))
-            startC = posCharacter (rangeStart (dsrRange sym))
-            endL   = posLine (rangeEnd (dsrRange sym))
-            endC   = posCharacter (rangeEnd (dsrRange sym))
-            startPos = startL * 10000 + startC
-            endPos = endL * 10000 + endC
-            newStack = popStack stack startPos
-        in case newStack of
-             (parent:ps) ->
-               let pStart = posLine (rangeStart (dsrRange parent)) * 10000 + posCharacter (rangeStart (dsrRange parent))
-               in if pStart < startPos && endPos <= posLine (rangeEnd (dsrRange parent)) * 10000 + posCharacter (rangeEnd (dsrRange parent))
-                  then makeEdge parent sym : go ((sym : ps)) rest
-                  else go (sym : ps) rest
-             [] -> go [sym] rest
+-- | Parent→child @contains@ edges only, one per nested symbol, from the
+-- innermost symbol whose range encloses it.
+symbolNestingEdges :: FilePath -> [DocumentSymbolResult] -> [Edge]
+symbolNestingEdges filePath flatSymbols =
+  [ containsEdge (symId parent) (symId sym)
+  | (Just parent, sym) <- symbolParents flatSymbols
+  , symId parent /= symId sym
+  ]
+  where symId sym = makeNodeId filePath (safeLabel (dsrName sym))
 
-      popStack st startPos = dropWhile (\p -> posLine (rangeEnd (dsrRange p)) * 10000 + posCharacter (rangeEnd (dsrRange p)) <= startPos) st
+containsEdge :: NodeId -> NodeId -> Edge
+containsEdge src tgt = Edge
+  { edgeId         = EdgeId (src <> "->" <> tgt <> ":contains")
+  , edgeSource     = src
+  , edgeTarget     = tgt
+  , edgeRelation   = Contains
+  , edgeConfidence = Confidence 1.0
+  , edgeWeight     = 1.0
+  , edgeExtra      = Nothing
+  }
 
-      makeEdge parent child = Edge
-        { edgeId        = EdgeId (makeNodeId filePath (safeLabel (dsrName parent)) <> "->" <> makeNodeId filePath (safeLabel (dsrName child)) <> ":contains")
-        , edgeSource    = makeNodeId filePath (safeLabel (dsrName parent))
-        , edgeTarget    = makeNodeId filePath (safeLabel (dsrName child))
-        , edgeRelation  = Contains
-        , edgeConfidence = Confidence 1.0
-        , edgeWeight    = 1.0
-        , edgeExtra       = Nothing
-        }
-  in go [] sorted
+-- | Each symbol with the innermost other symbol whose range encloses its
+-- range ('Nothing' for a top-level symbol), in start order.
+-- Sorted interval sweep, O(S log S) for nested code: symbols are sorted by
+-- start (the wider first on a tie), and a stack holds the symbols still open
+-- at the current start. A symbol's parent is the nearest stacked symbol that
+-- encloses it; the symbol is then pushed above it, so its later siblings
+-- still find the parent below it (lsp-extraction-edges D4).
+symbolParents :: [DocumentSymbolResult] -> [(Maybe DocumentSymbolResult, DocumentSymbolResult)]
+symbolParents symbols = go [] sorted
+  where
+    sorted = sortOn (\s -> (startOf s, Down (endOf s))) symbols
+    startOf s = let Position l c = rangeStart (dsrRange s) in (l, c)
+    endOf s   = let Position l c = rangeEnd (dsrRange s) in (l, c)
+    encloses p s = startOf p <= startOf s && endOf s <= endOf p
+                   && (startOf p, endOf p) /= (startOf s, endOf s)
+    go _ [] = []
+    go stack (sym : rest) =
+      let open = dropWhile (\p -> endOf p <= startOf sym) stack
+          parent = case filter (`encloses` sym) open of
+            (p : _) -> Just p
+            []      -> Nothing
+      in (parent, sym) : go (sym : open) rest
 
 -- ───────────────────────────────────────────────
 -- Helpers
@@ -612,6 +627,53 @@ makeNodeId filePath name =
       dirHash = directoryHashOfFile filePath
       safeName = T.filter (\c -> c /= '\n' && c /= '\r' && c /= '"' && c /= '\'' && c /= '`') name
   in dirHash <> T.pack "_" <> stem <> T.pack "_" <> safeName
+
+-- | Id of the 'Module' node of a file: the id the tree-sitter extractors of
+-- Graphos give the same file (@<dirHash>_<stem>_Module:<file name>@), so LSP
+-- symbols and resolved imports meet on one node (lsp-extraction-edges D1).
+-- The stem is the file name for C/C++, shell, HCL and COBOL files, the file
+-- name followed by a dot for an extensionless file, and the base name
+-- otherwise; the file name is cut at 200 characters.
+moduleNodeId :: FilePath -> NodeId
+moduleNodeId filePath =
+  directoryHashOfFile filePath <> "_" <> stem <> "_Module:" <> T.filter (`notElem` badChars) ident
+  where
+    name = FP.takeFileName filePath
+    ext = map toLower (FP.takeExtension filePath)
+    stem
+      | null (FP.takeExtension filePath) = T.pack name <> "."
+      | ext `elem` fullNameExtensions = T.pack name
+      | otherwise = T.pack (FP.takeBaseName filePath)
+    full = T.pack name
+    ident | T.length full <= 200 = full
+          | otherwise = T.take 200 full <> "..."
+    badChars = ['"', '\'', '`', '/', '\\', '\n', '\r'] :: [Char]
+    fullNameExtensions =
+      [ ".c", ".h", ".cpp", ".hpp", ".cc", ".cxx", ".hh", ".hxx"
+      , ".inl", ".ipp", ".tpp", ".m", ".mm"
+      , ".sh", ".bash", ".zsh"
+      , ".tf", ".tfvars", ".hcl"
+      , ".cob", ".cbl", ".cpy" ]
+
+-- | The 'Module' node of a file of @lineCount@ lines. Its lines are 0-based
+-- like the symbol nodes of an LSP extraction.
+moduleNode :: FilePath -> Int -> Node
+moduleNode filePath lineCount = Node
+  { nodeId           = moduleNodeId filePath
+  , nodeLabel        = fromText (T.pack (FP.takeFileName filePath))
+  , nodeFileType     = CodeFile
+  , nodeSourceFile   = fromText (T.pack filePath)
+  , nodeSource       = Nothing
+  , nodeLineStart    = Just 0
+  , nodeLineEnd      = Just (max 0 (lineCount - 1))
+  , nodeCommunityId  = Nothing
+  , nodeDegree       = Nothing
+  , nodeIsBridge     = Nothing
+  , nodeExtra        = Nothing
+  , nodeKind         = Just (fromText "Module")
+  , nodeSignature    = Nothing
+  , nodePresentBits  = bitNodeLineStart .|. bitNodeLineEnd .|. bitNodeKind
+  }
 
 -- | Create a stub node when LSP extraction fails
 makeStubNode :: FilePath -> Node

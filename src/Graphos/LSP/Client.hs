@@ -15,6 +15,8 @@ module Graphos.LSP.Client
 
     -- * Extraction via LSP
   , extractViaLSP
+  , LSPExtraction(..)
+  , PendingReference(..)
   , extractDocumentSymbols
   , extractCallHierarchy
   , extractReferences
@@ -23,6 +25,8 @@ module Graphos.LSP.Client
   , workspaceSymbolsToDocumentSymbols
   , symbolToNodes
   , symbolTreeToEdges
+  , symbolNestingEdges
+  , moduleNodeId
 
     -- * Language server registry
   , findLSPServer
@@ -49,6 +53,8 @@ import Graphos.LSP.CapabilityParse
   )
 import Graphos.LSP.Extraction
   ( extractViaLSP
+  , LSPExtraction(..)
+  , PendingReference(..)
   , extractDocumentSymbols
   , extractCallHierarchy
   , extractReferences
@@ -56,4 +62,6 @@ import Graphos.LSP.Extraction
   , workspaceSymbolsToDocumentSymbols
   , symbolToNodes
   , symbolTreeToEdges
+  , symbolNestingEdges
+  , moduleNodeId
   )
