@@ -39,6 +39,7 @@ withSilentServer cap act =
                { lspHandle = ph, lspStdin = inh, lspStdout = outh, lspStderr = errh
                , lspConfig = cfg, lspMessageId = idVar
                , lspServerCaps = ServerCapabilities True True True False False
+               , lspServerInfo = Nothing
                , lspConnected = connected, lspCallHierarchyDisabled = disabled
                , lspCoverage = coverage }
            , ph )

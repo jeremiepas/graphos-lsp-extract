@@ -4,6 +4,20 @@ All notable changes to this package are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 package follows the [Haskell PVP](https://pvp.haskell.org/).
 
+## 0.2.2.0 — unreleased
+
+### Added
+
+- `Graphos.LSP.Protocol.ServerInfo` (`serverInfoName`, `serverInfoVersion`) and
+  `Graphos.LSP.CapabilityParse.parseServerInfo`, which reads the optional
+  `serverInfo` of an `initialize` result (`Nothing` when the server sent
+  none). `LSPClient` has a `lspServerInfo` field set at connect time, and
+  `serverInfoText` renders it as `name version` for log lines; connect logs
+  `[lsp] Server: name version` when the server names itself. Code that builds
+  an `LSPClient` record by hand must set the new field. Lets an application
+  say which server answered when it refuses a session (Graphos OpenSpec change
+  `lsp-unusable-server`).
+
 ## 0.2.1.0 — unreleased
 
 ### Changed

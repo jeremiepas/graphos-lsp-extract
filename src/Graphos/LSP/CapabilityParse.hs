@@ -12,6 +12,8 @@ module Graphos.LSP.CapabilityParse
   ( parseServerCapabilities
   , defaultServerCapabilities
   , ServerCapabilities(..)
+  , parseServerInfo
+  , ServerInfo(..)
   ) where
 
 import Data.Aeson (Value(..))
@@ -34,6 +36,24 @@ parseServerCapabilities (Object o) =
        Just (Object caps) -> parseCapsObj caps
        _ -> defaultServerCapabilities
 parseServerCapabilities _ = defaultServerCapabilities
+
+-- | Parse the optional @serverInfo@ (@name@, @version@) from the initialize
+-- JSON-RPC response. 'Nothing' when the server sent none, or sent one without
+-- a string @name@; a missing or non-string @version@ is 'Nothing'.
+parseServerInfo :: Value -> Maybe ServerInfo
+parseServerInfo (Object o) = case KM.lookup "result" o of
+  Just (Object r) -> case KM.lookup "serverInfo" r of
+    Just (Object si) -> case KM.lookup "name" si of
+      Just (String name) -> Just ServerInfo
+        { serverInfoName    = name
+        , serverInfoVersion = case KM.lookup "version" si of
+            Just (String v) -> Just v
+            _               -> Nothing
+        }
+      _ -> Nothing
+    _ -> Nothing
+  _ -> Nothing
+parseServerInfo _ = Nothing
 
 parseCapsObj :: Aeson.Object -> ServerCapabilities
 parseCapsObj caps = ServerCapabilities
