@@ -1,6 +1,6 @@
 cabal-version:      3.0
 name:               graphos-lsp-extract
-version:            0.1.1.0
+version:            0.2.0.0
 synopsis:           Language Server Protocol client specialised for code-structure extraction
 description:
   A small LSP client that starts a language server over stdio, negotiates
@@ -75,6 +75,7 @@ test-suite graphos-lsp-extract-test
   hs-source-dirs:     tests
   main-is:            Spec.hs
   other-modules:
+    Graphos.LSP.ExtractionSpec
     Graphos.LSP.ServerMapSpec
     Graphos.LSP.TransportSpec
   build-tool-depends: hspec-discover:hspec-discover >= 2.10 && < 2.12
@@ -90,5 +91,6 @@ test-suite graphos-lsp-extract-test
     , filepath       >= 1.4 && < 1.6
     , process        >= 1.6 && < 1.7
     , text           >= 1.2 && < 2.2
+    , text-short     >= 0.1.6 && < 0.2
     , QuickCheck     >= 2.14 && < 2.17
     , hspec          >= 2.10 && < 2.12
