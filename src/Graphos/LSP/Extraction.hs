@@ -38,7 +38,7 @@ import qualified Data.Vector as V
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (mapMaybe)
-import Data.List (sortOn, stripPrefix, isSuffixOf)
+import Data.List (sortOn, stripPrefix, isSuffixOf, isInfixOf, isPrefixOf)
 import Data.Ord (Down(..))
 import Data.IORef (readIORef, writeIORef)
 import System.Directory (canonicalizePath, makeAbsolute)
@@ -53,11 +53,13 @@ import System.Timeout (timeout)
 
 import Graphos.Types
 import Graphos.LSP.Settings (CallHierarchyMode(..))
+import Graphos.LSP.Coverage (CoverageCounts(..))
 import Graphos.LSP.Protocol hiding (languageIdFromExt)
 import Graphos.LSP.Transport
   ( LSPClient(..)
   , LSPClientConfig(..)
   , sendLSPMessageSafe
+  , recordCoverage
   , drainNotifications
   , readLSPResponseForId
   )
@@ -366,16 +368,41 @@ extractCallHierarchyWith client uri callerPath filePath symbols = catch (do
   let cfg = lspConfig client
       sorted = sortOn (symbolKindPriority . dsrKind) symbols
       topSymbols = capSymbols (lspSessionMaxSymbols cfg) sorted
-      go [] = pure []
-      go (sym : rest) = do
+      notAsked = length sorted - length topSymbols
+      gateOpen = do
         disabled <- readIORef (lspCallHierarchyDisabled client)
-        if not (callHierarchyGate (lspSessionCallHierarchy cfg) (scpCallHierarchyProvider (lspServerCaps client)) disabled)
+        pure (callHierarchyGate (lspSessionCallHierarchy cfg) (scpCallHierarchyProvider (lspServerCaps client)) disabled)
+  -- The cap is counted only for a file whose symbols would be asked.
+  open0 <- gateOpen
+  when (open0 && notAsked > 0) $
+    recordCoverage client $ \c -> c { ccFilesCut = ccFilesCut c + 1
+                                    , ccSymbolsNotAsked = ccSymbolsNotAsked c + notAsked }
+  let go [] = pure []
+      go (sym : rest) = do
+        open <- gateOpen
+        if not open
           then pure []
           else do
             es <- extractCallsForSymbol client uri callerPath filePath sym
             (es ++) <$> go rest
   go topSymbols
   ) $ \(_ :: SomeException) -> pure []
+
+-- | Timeout of one @prepareCallHierarchy@ or @callHierarchy/incomingCalls@
+-- request: 5 s. A timed-out request gives no edge and is counted in the
+-- session's coverage ('ccTimedOut'); it is not retried.
+callHierarchyRequestMicros :: Int
+callHierarchyRequestMicros = 5000000
+
+countTimeout :: LSPClient -> IO ()
+countTimeout client = recordCoverage client $ \c -> c { ccTimedOut = ccTimedOut c + 1 }
+
+-- | 'readLSPMessage' catches every exception, the 'timeout' one included, and
+-- turns it into @Left "Read error: <<timeout>>"@; its own read timeouts are
+-- @Left "Timeout ..."@. Both count as a timed-out request.
+countIfTimeout :: LSPClient -> String -> IO ()
+countIfTimeout client err =
+  when ("<<timeout>>" `isInfixOf` err || "Timeout" `isPrefixOf` err) (countTimeout client)
 
 -- | Extract incoming calls for a single symbol
 extractCallsForSymbol :: LSPClient -> Text -> (FilePath -> FilePath) -> FilePath
@@ -389,10 +416,11 @@ extractCallsForSymbol client uri callerPath filePath sym = catch (do
   if not sent
     then pure []
     else do
-      mResp <- timeout 5000000 (readLSPResponseForId (lspStdout client) nextId)
+      recordCoverage client $ \c -> c { ccSymbolsAsked = ccSymbolsAsked c + 1 }
+      mResp <- timeout callHierarchyRequestMicros (readLSPResponseForId (lspStdout client) nextId)
       case mResp of
-        Nothing -> pure []
-        Just (Left _) -> pure []
+        Nothing -> countTimeout client >> pure []
+        Just (Left err) -> countIfTimeout client err >> pure []
         Just (Right val)
           | isMethodNotFound val -> do
               when (lspSessionCallHierarchy (lspConfig client) == CallHierarchyOn) $ do
@@ -466,10 +494,10 @@ getIncomingCalls client callerPath filePath sym item = catch (do
   if not sent
     then pure []
     else do
-      mResp <- timeout 5000000 (readLSPResponseForId (lspStdout client) nextId)
+      mResp <- timeout callHierarchyRequestMicros (readLSPResponseForId (lspStdout client) nextId)
       case mResp of
-        Nothing -> pure []
-        Just (Left _) -> pure []
+        Nothing -> countTimeout client >> pure []
+        Just (Left err) -> countIfTimeout client err >> pure []
         Just (Right val) -> pure $ parseIncomingCallsEdges callerPath filePath (dsrName sym) val
   ) $ \(_ :: SomeException) -> pure []
 
